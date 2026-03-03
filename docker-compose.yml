@@ -1,0 +1,239 @@
+version: '3.9'
+
+x-service-env: &service-env
+  MONGO_URI: ${MONGO_URI:-mongodb://uno_root:uno_root_secret@mongodb:27017/?authSource=admin}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+  JWT_SECRET: ${JWT_SECRET:-changeme_jwt_secret_please}
+  INTERNAL_API_KEY: ${INTERNAL_API_KEY:-changeme_internal_key_please}
+  ADMIN_USERNAME: ${ADMIN_USERNAME:-codex-uno-admin}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD:-qweasdzxc}
+  NODE_ENV: production
+
+services:
+  mongodb:
+    image: mongo:7
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-uno_root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-uno_root_secret}
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - uno-net
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh -u \"$${MONGO_INITDB_ROOT_USERNAME}\" -p \"$${MONGO_INITDB_ROOT_PASSWORD}\" --authenticationDatabase admin --eval \"db.adminCommand({ ping: 1 })\" --quiet"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    networks:
+      - uno-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  auth:
+    build:
+      context: ./services/auth
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *service-env
+      AUTH_PORT: 3001
+    networks:
+      - uno-net
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3001/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  rooms:
+    build:
+      context: ./services/rooms
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *service-env
+      ROOMS_PORT: 3002
+    networks:
+      - uno-net
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3002/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  mdm:
+    build:
+      context: ./services/mdm
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *service-env
+      MDM_PORT: 3003
+    networks:
+      - uno-net
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3003/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  admin:
+    build:
+      context: ./services/admin
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *service-env
+      ADMIN_PORT: 3004
+      AUTH_SERVICE_URL: http://auth:3001
+      ROOMS_SERVICE_URL: http://rooms:3002
+      GAME_SERVICE_URL: http://game1:3005
+    networks:
+      - uno-net
+    depends_on:
+      auth:
+        condition: service_healthy
+      rooms:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3004/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  game1:
+    build:
+      context: ./services/game
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *service-env
+      GAME_PORT: 3005
+    networks:
+      - uno-net
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3005/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  game2:
+    build:
+      context: ./services/game
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *service-env
+      GAME_PORT: 3005
+    networks:
+      - uno-net
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3005/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    networks:
+      - uno-net
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  nginx:
+    image: nginx:1.25-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - uno-net
+    depends_on:
+      auth:
+        condition: service_healthy
+      rooms:
+        condition: service_healthy
+      mdm:
+        condition: service_healthy
+      admin:
+        condition: service_healthy
+      game1:
+        condition: service_healthy
+      game2:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  smoke-tests:
+    build:
+      context: ./smoke-tests
+      dockerfile: Dockerfile
+    environment:
+      BASE_URL: http://nginx
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-codex-uno-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-qweasdzxc}
+    networks:
+      - uno-net
+    depends_on:
+      nginx:
+        condition: service_healthy
+    restart: "no"
+
+networks:
+  uno-net:
+    driver: bridge
+
+volumes:
+  mongo_data:
+  redis_data:
